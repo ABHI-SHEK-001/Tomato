@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+pydantic
+pytest
+pytest-cov
+hypothesis
+httpx
+ruff
+mypy
+pip-audit
+pip-tools
