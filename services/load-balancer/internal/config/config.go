@@ -36,6 +36,9 @@ type ServerConfig struct {
 
 type DiscoveryConfig struct {
 	RegistryBaseURL string
+	ClientCertFile  string
+	ClientKeyFile   string
+	CAFile          string
 	RefreshInterval time.Duration
 	RequestTimeout  time.Duration
 	MaxStaleAge     time.Duration
@@ -103,7 +106,6 @@ func Default() Config {
 }
 
 // LoadFromEnv loads configuration from environment variables over defaults.
-// RegistryBaseURL is required because its actual address depends on deployment.
 func LoadFromEnv() (Config, error) {
 	cfg := Default()
 
@@ -113,6 +115,9 @@ func LoadFromEnv() (Config, error) {
 	}{
 		{"TOMATO_LB_SERVER_LISTEN_ADDRESS", &cfg.Server.ListenAddress},
 		{"TOMATO_LB_REGISTRY_BASE_URL", &cfg.Discovery.RegistryBaseURL},
+		{"TOMATO_LB_REGISTRY_CLIENT_CERT_FILE", &cfg.Discovery.ClientCertFile},
+		{"TOMATO_LB_REGISTRY_CLIENT_KEY_FILE", &cfg.Discovery.ClientKeyFile},
+		{"TOMATO_LB_REGISTRY_CA_FILE", &cfg.Discovery.CAFile},
 		{"TOMATO_LB_BALANCER_ALGORITHM", &cfg.Balancer.Algorithm},
 		{"TOMATO_LB_METRICS_LISTEN_ADDRESS", &cfg.Observability.MetricsListenAddress},
 	}
@@ -234,6 +239,15 @@ func (c Config) Validate() error {
 
 	if err := validateRegistryURL(c.Discovery.RegistryBaseURL); err != nil {
 		return err
+	}
+	if strings.TrimSpace(c.Discovery.ClientCertFile) == "" {
+		return fmt.Errorf("discovery.client_cert_file must not be empty")
+	}
+	if strings.TrimSpace(c.Discovery.ClientKeyFile) == "" {
+		return fmt.Errorf("discovery.client_key_file must not be empty")
+	}
+	if strings.TrimSpace(c.Discovery.CAFile) == "" {
+		return fmt.Errorf("discovery.ca_file must not be empty")
 	}
 	if c.Discovery.RefreshInterval <= 0 {
 		return fmt.Errorf("discovery.refresh_interval must be positive")

@@ -8,8 +8,19 @@ import (
 
 func validConfig() Config {
 	cfg := Default()
-	cfg.Discovery.RegistryBaseURL = "http://127.0.0.1:8081"
+	cfg.Discovery.RegistryBaseURL = "https://127.0.0.1:8081"
+	cfg.Discovery.ClientCertFile = ".certs/load-balancer.crt"
+	cfg.Discovery.ClientKeyFile = ".certs/load-balancer.key"
+	cfg.Discovery.CAFile = ".certs/ca.crt"
 	return cfg
+}
+
+func setRequiredDiscoveryEnv(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("TOMATO_LB_REGISTRY_CLIENT_CERT_FILE", ".certs/load-balancer.crt")
+	t.Setenv("TOMATO_LB_REGISTRY_CLIENT_KEY_FILE", ".certs/load-balancer.key")
+	t.Setenv("TOMATO_LB_REGISTRY_CA_FILE", ".certs/ca.crt")
 }
 
 func TestDefaultConfiguration(t *testing.T) {
@@ -18,11 +29,9 @@ func TestDefaultConfiguration(t *testing.T) {
 	if cfg.Server.ListenAddress != ":8080" {
 		t.Fatalf("unexpected server address: %q", cfg.Server.ListenAddress)
 	}
-
 	if cfg.Balancer.Algorithm != AlgorithmRoundRobin {
 		t.Fatalf("unexpected default algorithm: %q", cfg.Balancer.Algorithm)
 	}
-
 	if cfg.Proxy.MaxConnsPerHost <= 0 {
 		t.Fatal("MaxConnsPerHost must be positive")
 	}
@@ -61,6 +70,43 @@ func TestValidateRejectsInvalidRegistryURL(t *testing.T) {
 
 			if err := cfg.Validate(); err == nil {
 				t.Fatalf("expected invalid registry URL: %q", value)
+			}
+		})
+	}
+}
+
+func TestValidateRequiresRegistryTLSFiles(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*Config)
+	}{
+		{
+			name: "client certificate",
+			change: func(c *Config) {
+				c.Discovery.ClientCertFile = ""
+			},
+		},
+		{
+			name: "client key",
+			change: func(c *Config) {
+				c.Discovery.ClientKeyFile = ""
+			},
+		},
+		{
+			name: "CA file",
+			change: func(c *Config) {
+				c.Discovery.CAFile = ""
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig()
+			tt.change(&cfg)
+
+			if err := cfg.Validate(); err == nil {
+				t.Fatal("expected certificate configuration validation error")
 			}
 		})
 	}
@@ -144,10 +190,9 @@ func TestValidationErrorsIdentifyField(t *testing.T) {
 	}
 }
 
-// Environment loading tests.
-
 func TestLoadFromEnvUsesDefaults(t *testing.T) {
-	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "http://127.0.0.1:8081")
+	setRequiredDiscoveryEnv(t)
+	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "https://127.0.0.1:8081")
 
 	cfg, err := LoadFromEnv()
 	if err != nil {
@@ -163,6 +208,7 @@ func TestLoadFromEnvUsesDefaults(t *testing.T) {
 }
 
 func TestLoadFromEnvAppliesOverrides(t *testing.T) {
+	setRequiredDiscoveryEnv(t)
 	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "https://registry.example.com")
 	t.Setenv("TOMATO_LB_SERVER_LISTEN_ADDRESS", ":8181")
 	t.Setenv("TOMATO_LB_BALANCER_ALGORITHM", AlgorithmLeastConnections)
@@ -186,10 +232,14 @@ func TestLoadFromEnvAppliesOverrides(t *testing.T) {
 	if cfg.Proxy.MaxConnsPerHost != 512 {
 		t.Errorf("MaxConnsPerHost = %d, want 512", cfg.Proxy.MaxConnsPerHost)
 	}
+	if cfg.Discovery.ClientCertFile != ".certs/load-balancer.crt" {
+		t.Errorf("ClientCertFile = %q", cfg.Discovery.ClientCertFile)
+	}
 }
 
 func TestLoadFromEnvRejectsInvalidDuration(t *testing.T) {
-	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "http://127.0.0.1:8081")
+	setRequiredDiscoveryEnv(t)
+	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "https://127.0.0.1:8081")
 	t.Setenv("TOMATO_LB_HEALTH_INTERVAL", "not-a-duration")
 
 	_, err := LoadFromEnv()
@@ -199,6 +249,7 @@ func TestLoadFromEnvRejectsInvalidDuration(t *testing.T) {
 }
 
 func TestLoadFromEnvRequiresRegistryURL(t *testing.T) {
+	setRequiredDiscoveryEnv(t)
 	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "")
 
 	_, err := LoadFromEnv()
@@ -208,7 +259,8 @@ func TestLoadFromEnvRequiresRegistryURL(t *testing.T) {
 }
 
 func TestLoadFromEnvRejectsInvalidInteger(t *testing.T) {
-	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "http://127.0.0.1:8081")
+	setRequiredDiscoveryEnv(t)
+	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "https://127.0.0.1:8081")
 	t.Setenv("TOMATO_LB_PROXY_MAX_CONNS_PER_HOST", "many")
 
 	_, err := LoadFromEnv()
