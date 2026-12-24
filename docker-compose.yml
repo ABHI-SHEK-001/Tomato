@@ -28,6 +28,33 @@ services:
     networks:
       - tomato-network
 
+  valkey:
+    image: valkey/valkey:9-alpine
+    container_name: tomato-valkey
+    restart: unless-stopped
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${VALKEY_PASSWORD}
+    ports:
+      - "127.0.0.1:${VALKEY_PORT:-6379}:6379"
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - valkey-cli -a "$$VALKEY_PASSWORD" ping | grep -q PONG
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    environment:
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD}
+    networks:
+      - tomato-network
+
 networks:
   tomato-network:
     name: tomato-network
@@ -36,3 +63,5 @@ networks:
 volumes:
   postgres_data:
     name: tomato-postgres-data
+  valkey_data:
+    name: tomato-valkey-data
