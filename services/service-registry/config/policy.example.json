@@ -1,0 +1,16 @@
+{
+  "identities": {
+    "spiffe://tomato.local/order-service": {
+      "register": ["order-service"],
+      "cidrs": ["127.0.0.0/8", "172.16.0.0/12"],
+      "hosts": ["order-service", "localhost"],
+      "ports": [8443]
+    },
+    "spiffe://tomato.local/api-gateway": {
+      "read": ["order-service"]
+    },
+    "spiffe://tomato.local/load-balancer": {
+      "read": ["order-service"]
+    }
+  }
+}
