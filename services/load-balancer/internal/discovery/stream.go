@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/ABHI-SHEK-001/Tomato/services/load-balancer/internal/backend"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ABHI-SHEK-001/Tomato/services/load-balancer/internal/backend"
 )
 
 const (
@@ -61,15 +62,18 @@ func (c *Client) Run(ctx context.Context, serviceName string, manager *Manager) 
 			return ctx.Err()
 		}
 
-		// Every stream termination is treated as reconnectable. Invalid
-		// snapshots are rejected by Manager.Apply and do not replace the pool.
+		// Stream failures are reconnectable. Invalid snapshots are rejected
+		// without replacing the existing backend pool.
 		_ = err
 
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			if !timer.Stop() {
-				<-timer.C
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
 			return ctx.Err()
 		case <-timer.C:
@@ -105,8 +109,6 @@ func (c *Client) watch(
 		req.Header.Set("Last-Event-ID", lastEventID)
 	}
 
-	// The regular discovery client has a request timeout. SSE is long-lived,
-	// so use the same transport with the overall client timeout disabled.
 	streamClient := *c.httpClient
 	streamClient.Timeout = 0
 
@@ -133,13 +135,12 @@ func (c *Client) watch(
 			return nil
 		}
 
-		if event.ID != "" {
-			saveID(event.ID)
-		}
-
 		switch event.Event {
 		case watchEventHeartbeat:
-			// A heartbeat confirms the connection is alive.
+			if err := manager.MarkHeartbeatAt(time.Now()); err != nil {
+				return err
+			}
+
 		case watchEventSnapshot:
 			var snapshot Snapshot
 			if err := json.Unmarshal([]byte(event.Data), &snapshot); err != nil {
@@ -153,10 +154,17 @@ func (c *Client) watch(
 			if err := manager.Apply(result); err != nil {
 				return fmt.Errorf("apply SSE snapshot: %w", err)
 			}
+
 		case "":
 			// Ignore unnamed events.
+
 		default:
 			// Unknown event types are ignored for forward compatibility.
+		}
+
+		// Commit the event ID only after successful event processing.
+		if event.ID != "" {
+			saveID(event.ID)
 		}
 
 		event = sseEvent{}
@@ -194,15 +202,18 @@ func (c *Client) watch(
 		switch field {
 		case "event":
 			event.Event = value
+
 		case "data":
 			if event.Data != "" {
 				event.Data += "\n"
 			}
 			event.Data += value
+
 		case "id":
 			if !strings.ContainsRune(value, '\x00') {
 				event.ID = value
 			}
+
 		case "retry":
 			// Reconnect backoff is controlled locally.
 			if _, parseErr := strconv.Atoi(value); parseErr == nil {
@@ -268,5 +279,6 @@ func snapshotResult(snapshot Snapshot, serviceName string) (Result, error) {
 			Weight: 1,
 		})
 	}
+
 	return result, nil
 }

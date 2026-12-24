@@ -114,6 +114,25 @@ func (m *Manager) ApplyAt(result Result, now time.Time) error {
 	return nil
 }
 
+// MarkHeartbeatAt refreshes stream freshness without changing snapshot revision.
+// Heartbeats received before the initial snapshot do not establish readiness.
+func (m *Manager) MarkHeartbeatAt(now time.Time) error {
+	if m == nil {
+		return ErrInvalidManager
+	}
+	if now.IsZero() {
+		return fmt.Errorf("%w: zero heartbeat time", ErrInvalidSnapshot)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.initialized && now.After(m.lastSuccess) {
+		m.lastSuccess = now
+	}
+	return nil
+}
+
 // RequireFresh returns an error until a snapshot has been applied and while
 // the last accepted snapshot is older than maxStaleAge.
 func (m *Manager) RequireFresh(now time.Time) error {

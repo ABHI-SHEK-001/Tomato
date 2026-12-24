@@ -35,6 +35,7 @@ type ServerConfig struct {
 }
 
 type DiscoveryConfig struct {
+	UpstreamService string
 	RegistryBaseURL string
 	ClientCertFile  string
 	ClientKeyFile   string
@@ -78,6 +79,7 @@ func Default() Config {
 			ShutdownTimeout:   15 * time.Second,
 		},
 		Discovery: DiscoveryConfig{
+			UpstreamService: "api-gateway",
 			RefreshInterval: 5 * time.Second,
 			RequestTimeout:  2 * time.Second,
 			MaxStaleAge:     30 * time.Second,
@@ -115,6 +117,7 @@ func LoadFromEnv() (Config, error) {
 	}{
 		{"TOMATO_LB_SERVER_LISTEN_ADDRESS", &cfg.Server.ListenAddress},
 		{"TOMATO_LB_REGISTRY_BASE_URL", &cfg.Discovery.RegistryBaseURL},
+		{"TOMATO_LB_UPSTREAM_SERVICE", &cfg.Discovery.UpstreamService},
 		{"TOMATO_LB_REGISTRY_CLIENT_CERT_FILE", &cfg.Discovery.ClientCertFile},
 		{"TOMATO_LB_REGISTRY_CLIENT_KEY_FILE", &cfg.Discovery.ClientKeyFile},
 		{"TOMATO_LB_REGISTRY_CA_FILE", &cfg.Discovery.CAFile},
@@ -237,6 +240,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("server.max_header_bytes must be at least 1024")
 	}
 
+	if strings.TrimSpace(c.Discovery.UpstreamService) == "" {
+		return fmt.Errorf("discovery.upstream_service must not be empty")
+	}
 	if err := validateRegistryURL(c.Discovery.RegistryBaseURL); err != nil {
 		return err
 	}
