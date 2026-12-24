@@ -2,6 +2,7 @@ package backend
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -198,5 +199,197 @@ func TestHealthCheckTimestamp(t *testing.T) {
 	}
 	if !got.Equal(now) {
 		t.Fatalf("LastHealthCheck() = %v, want %v", got, now)
+	}
+}
+
+func TestPoolAddGetRemove(t *testing.T) {
+	pool := NewPool()
+	b, err := New(validBackendConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.Add(b); err != nil {
+		t.Fatalf("Add() error = %v", err)
+	}
+
+	if pool.Len() != 1 {
+		t.Fatalf("Len() = %d, want 1", pool.Len())
+	}
+
+	got, ok := pool.Get("gateway-1")
+	if !ok || got != b {
+		t.Fatal("Get() did not return the expected backend")
+	}
+
+	if err := pool.Remove("gateway-1"); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+
+	if pool.Len() != 0 {
+		t.Fatalf("Len() = %d, want 0", pool.Len())
+	}
+
+	if _, ok := pool.Get("gateway-1"); ok {
+		t.Fatal("backend should no longer exist")
+	}
+}
+
+func TestPoolRejectsDuplicateAndNil(t *testing.T) {
+	pool := NewPool()
+
+	b, err := New(validBackendConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.Add(b); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.Add(b); !errors.Is(err, ErrDuplicateID) {
+		t.Fatalf("Add() error = %v, want ErrDuplicateID", err)
+	}
+
+	if err := pool.Add(nil); err == nil {
+		t.Fatal("expected nil backend error")
+	}
+
+	if err := pool.Remove("missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Remove() error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestPoolHealthy(t *testing.T) {
+	pool := NewPool()
+
+	healthy, _ := New(validBackendConfig())
+	unhealthy, _ := New(BackendConfig{
+		ID: "gateway-2", URL: "http://127.0.0.1:8082", Weight: 1,
+	})
+
+	if err := healthy.SetHealth(HealthHealthy); err != nil {
+		t.Fatal(err)
+	}
+	if err := unhealthy.SetHealth(HealthUnhealthy); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.Add(healthy); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Add(unhealthy); err != nil {
+		t.Fatal(err)
+	}
+
+	got := pool.Healthy()
+	if len(got) != 1 || got[0].ID() != "gateway-1" {
+		t.Fatalf("Healthy() = %v, want only gateway-1", got)
+	}
+}
+
+func TestPoolReplaceAll(t *testing.T) {
+	pool := NewPool()
+
+	oldBackend, _ := New(validBackendConfig())
+	if err := pool.Add(oldBackend); err != nil {
+		t.Fatal(err)
+	}
+
+	newBackend, _ := New(BackendConfig{
+		ID: "gateway-2", URL: "http://127.0.0.1:8082", Weight: 2,
+	})
+
+	if err := pool.ReplaceAll([]*Backend{newBackend}); err != nil {
+		t.Fatalf("ReplaceAll() error = %v", err)
+	}
+
+	if pool.Len() != 1 {
+		t.Fatalf("Len() = %d, want 1", pool.Len())
+	}
+	if _, ok := pool.Get("gateway-1"); ok {
+		t.Fatal("old backend should have been replaced")
+	}
+	if got, ok := pool.Get("gateway-2"); !ok || got != newBackend {
+		t.Fatal("new backend missing after replacement")
+	}
+}
+
+func TestPoolReplaceAllPreservesStateOnInvalidInput(t *testing.T) {
+	pool := NewPool()
+
+	original, _ := New(validBackendConfig())
+	if err := pool.Add(original); err != nil {
+		t.Fatal(err)
+	}
+
+	duplicateA, _ := New(BackendConfig{
+		ID: "duplicate", URL: "http://127.0.0.1:8082", Weight: 1,
+	})
+	duplicateB, _ := New(BackendConfig{
+		ID: "duplicate", URL: "http://127.0.0.1:8083", Weight: 1,
+	})
+
+	if err := pool.ReplaceAll([]*Backend{duplicateA, duplicateB}); !errors.Is(err, ErrDuplicateID) {
+		t.Fatalf("ReplaceAll() error = %v, want ErrDuplicateID", err)
+	}
+
+	if got, ok := pool.Get("gateway-1"); !ok || got != original {
+		t.Fatal("original pool contents changed after failed replacement")
+	}
+}
+
+func TestPoolSnapshotIsIndependent(t *testing.T) {
+	pool := NewPool()
+
+	b, _ := New(validBackendConfig())
+	if err := pool.Add(b); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := pool.Snapshot()
+	snapshot[0] = nil
+
+	got, ok := pool.Get("gateway-1")
+	if !ok || got != b {
+		t.Fatal("modifying snapshot changed pool contents")
+	}
+}
+
+func TestPoolConcurrentAccess(t *testing.T) {
+	pool := NewPool()
+
+	const workers = 50
+	var wg sync.WaitGroup
+	wg.Add(workers)
+
+	for i := range workers {
+		go func(i int) {
+			defer wg.Done()
+
+			id := fmt.Sprintf("gateway-%d", i)
+			b, err := New(BackendConfig{
+				ID: id, URL: "http://127.0.0.1:8081", Weight: 1,
+			})
+			if err != nil {
+				t.Errorf("New() error = %v", err)
+				return
+			}
+
+			if err := pool.Add(b); err != nil {
+				t.Errorf("Add() error = %v", err)
+				return
+			}
+
+			pool.Get(id)
+			pool.Snapshot()
+			pool.Healthy()
+		}(i)
+	}
+
+	wg.Wait()
+
+	if pool.Len() != workers {
+		t.Fatalf("Len() = %d, want %d", pool.Len(), workers)
 	}
 }
