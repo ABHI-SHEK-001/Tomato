@@ -143,3 +143,76 @@ func TestValidationErrorsIdentifyField(t *testing.T) {
 		t.Fatalf("error does not identify field: %v", err)
 	}
 }
+
+// Environment loading tests.
+
+func TestLoadFromEnvUsesDefaults(t *testing.T) {
+	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "http://127.0.0.1:8081")
+
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() error = %v", err)
+	}
+
+	if cfg.Server.ListenAddress != ":8080" {
+		t.Errorf("ListenAddress = %q, want :8080", cfg.Server.ListenAddress)
+	}
+	if cfg.Balancer.Algorithm != AlgorithmRoundRobin {
+		t.Errorf("Algorithm = %q, want %q", cfg.Balancer.Algorithm, AlgorithmRoundRobin)
+	}
+}
+
+func TestLoadFromEnvAppliesOverrides(t *testing.T) {
+	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "https://registry.example.com")
+	t.Setenv("TOMATO_LB_SERVER_LISTEN_ADDRESS", ":8181")
+	t.Setenv("TOMATO_LB_BALANCER_ALGORITHM", AlgorithmLeastConnections)
+	t.Setenv("TOMATO_LB_HEALTH_INTERVAL", "10s")
+	t.Setenv("TOMATO_LB_PROXY_MAX_CONNS_PER_HOST", "512")
+
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() error = %v", err)
+	}
+
+	if cfg.Server.ListenAddress != ":8181" {
+		t.Errorf("ListenAddress = %q, want :8181", cfg.Server.ListenAddress)
+	}
+	if cfg.Balancer.Algorithm != AlgorithmLeastConnections {
+		t.Errorf("Algorithm = %q, want %q", cfg.Balancer.Algorithm, AlgorithmLeastConnections)
+	}
+	if cfg.Health.Interval != 10*time.Second {
+		t.Errorf("Health.Interval = %v, want 10s", cfg.Health.Interval)
+	}
+	if cfg.Proxy.MaxConnsPerHost != 512 {
+		t.Errorf("MaxConnsPerHost = %d, want 512", cfg.Proxy.MaxConnsPerHost)
+	}
+}
+
+func TestLoadFromEnvRejectsInvalidDuration(t *testing.T) {
+	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "http://127.0.0.1:8081")
+	t.Setenv("TOMATO_LB_HEALTH_INTERVAL", "not-a-duration")
+
+	_, err := LoadFromEnv()
+	if err == nil || !strings.Contains(err.Error(), "TOMATO_LB_HEALTH_INTERVAL") {
+		t.Fatalf("expected duration parsing error, got %v", err)
+	}
+}
+
+func TestLoadFromEnvRequiresRegistryURL(t *testing.T) {
+	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "")
+
+	_, err := LoadFromEnv()
+	if err == nil || !strings.Contains(err.Error(), "discovery.registry_base_url") {
+		t.Fatalf("expected registry URL validation error, got %v", err)
+	}
+}
+
+func TestLoadFromEnvRejectsInvalidInteger(t *testing.T) {
+	t.Setenv("TOMATO_LB_REGISTRY_BASE_URL", "http://127.0.0.1:8081")
+	t.Setenv("TOMATO_LB_PROXY_MAX_CONNS_PER_HOST", "many")
+
+	_, err := LoadFromEnv()
+	if err == nil || !strings.Contains(err.Error(), "TOMATO_LB_PROXY_MAX_CONNS_PER_HOST") {
+		t.Fatalf("expected integer parsing error, got %v", err)
+	}
+}

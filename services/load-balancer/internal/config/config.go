@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,115 @@ func Default() Config {
 	}
 }
 
+// LoadFromEnv loads configuration from environment variables over defaults.
+// RegistryBaseURL is required because its actual address depends on deployment.
+func LoadFromEnv() (Config, error) {
+	cfg := Default()
+
+	stringSettings := []struct {
+		name   string
+		target *string
+	}{
+		{"TOMATO_LB_SERVER_LISTEN_ADDRESS", &cfg.Server.ListenAddress},
+		{"TOMATO_LB_REGISTRY_BASE_URL", &cfg.Discovery.RegistryBaseURL},
+		{"TOMATO_LB_BALANCER_ALGORITHM", &cfg.Balancer.Algorithm},
+		{"TOMATO_LB_METRICS_LISTEN_ADDRESS", &cfg.Observability.MetricsListenAddress},
+	}
+
+	for _, setting := range stringSettings {
+		if err := setString(setting.name, setting.target); err != nil {
+			return Config{}, err
+		}
+	}
+
+	durationSettings := []struct {
+		name   string
+		target *time.Duration
+	}{
+		{"TOMATO_LB_SERVER_READ_HEADER_TIMEOUT", &cfg.Server.ReadHeaderTimeout},
+		{"TOMATO_LB_SERVER_IDLE_TIMEOUT", &cfg.Server.IdleTimeout},
+		{"TOMATO_LB_SERVER_SHUTDOWN_TIMEOUT", &cfg.Server.ShutdownTimeout},
+		{"TOMATO_LB_DISCOVERY_REFRESH_INTERVAL", &cfg.Discovery.RefreshInterval},
+		{"TOMATO_LB_DISCOVERY_REQUEST_TIMEOUT", &cfg.Discovery.RequestTimeout},
+		{"TOMATO_LB_DISCOVERY_MAX_STALE_AGE", &cfg.Discovery.MaxStaleAge},
+		{"TOMATO_LB_HEALTH_INTERVAL", &cfg.Health.Interval},
+		{"TOMATO_LB_HEALTH_TIMEOUT", &cfg.Health.Timeout},
+		{"TOMATO_LB_PROXY_DIAL_TIMEOUT", &cfg.Proxy.DialTimeout},
+		{"TOMATO_LB_PROXY_RESPONSE_HEADER_TIMEOUT", &cfg.Proxy.ResponseHeaderTimeout},
+		{"TOMATO_LB_PROXY_IDLE_CONN_TIMEOUT", &cfg.Proxy.IdleConnTimeout},
+	}
+
+	for _, setting := range durationSettings {
+		if err := setDuration(setting.name, setting.target); err != nil {
+			return Config{}, err
+		}
+	}
+
+	intSettings := []struct {
+		name   string
+		target *int
+	}{
+		{"TOMATO_LB_SERVER_MAX_HEADER_BYTES", &cfg.Server.MaxHeaderBytes},
+		{"TOMATO_LB_HEALTH_HEALTHY_THRESHOLD", &cfg.Health.HealthyThreshold},
+		{"TOMATO_LB_HEALTH_UNHEALTHY_THRESHOLD", &cfg.Health.UnhealthyThreshold},
+		{"TOMATO_LB_PROXY_MAX_IDLE_CONNS", &cfg.Proxy.MaxIdleConns},
+		{"TOMATO_LB_PROXY_MAX_IDLE_CONNS_PER_HOST", &cfg.Proxy.MaxIdleConnsPerHost},
+		{"TOMATO_LB_PROXY_MAX_CONNS_PER_HOST", &cfg.Proxy.MaxConnsPerHost},
+	}
+
+	for _, setting := range intSettings {
+		if err := setInt(setting.name, setting.target); err != nil {
+			return Config{}, err
+		}
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+
+	return cfg, nil
+}
+
+func setString(name string, target *string) error {
+	value, exists := os.LookupEnv(name)
+	if !exists {
+		return nil
+	}
+
+	*target = strings.TrimSpace(value)
+	return nil
+}
+
+func setDuration(name string, target *time.Duration) error {
+	value, exists := os.LookupEnv(name)
+	if !exists {
+		return nil
+	}
+
+	parsed, err := time.ParseDuration(strings.TrimSpace(value))
+	if err != nil {
+		return fmt.Errorf("%s is invalid: %w", name, err)
+	}
+
+	*target = parsed
+	return nil
+}
+
+func setInt(name string, target *int) error {
+	value, exists := os.LookupEnv(name)
+	if !exists {
+		return nil
+	}
+
+	parsed, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return fmt.Errorf("%s is invalid: %w", name, err)
+	}
+
+	*target = parsed
+	return nil
+}
+
 func (c Config) Validate() error {
 	if err := validateListenAddress("server.listen_address", c.Server.ListenAddress); err != nil {
 		return err
@@ -186,6 +296,10 @@ func validateListenAddress(field, address string) error {
 	if strings.TrimSpace(address) == "" {
 		return fmt.Errorf("%s must not be empty", field)
 	}
+	if strings.TrimSpace(address) != address ||
+		strings.ContainsAny(address, " \t\r\n") {
+		return fmt.Errorf("%s must not contain whitespace", field)
+	}
 
 	_, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -204,6 +318,9 @@ func validateRegistryURL(raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		return fmt.Errorf("discovery.registry_base_url must not be empty")
 	}
+	if strings.TrimSpace(raw) != raw {
+		return fmt.Errorf("discovery.registry_base_url must not contain surrounding whitespace")
+	}
 
 	u, err := url.ParseRequestURI(raw)
 	if err != nil {
@@ -220,6 +337,13 @@ func validateRegistryURL(raw string) error {
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("discovery.registry_base_url must not contain a query or fragment")
+	}
+
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("discovery.registry_base_url contains an invalid port")
+		}
 	}
 
 	return nil
