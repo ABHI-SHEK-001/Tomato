@@ -188,7 +188,10 @@ func (c *Client) watch(
 		}
 
 		if strings.HasPrefix(line, ":") {
-			// SSE comment/heartbeat line.
+			// Registry keepalive comments confirm the SSE connection is alive.
+			if err := manager.MarkHeartbeatAt(time.Now()); err != nil {
+				return err
+			}
 			continue
 		}
 

@@ -27,6 +27,20 @@ func (a *api) watch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	select {
+	case a.watchers <- struct{}{}:
+		defer func() { <-a.watchers }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		writeError(
+			w, r,
+			http.StatusServiceUnavailable,
+			"watch_limit_reached",
+			"maximum concurrent watch connections reached",
+		)
+		return
+	}
+
 	controller := http.NewResponseController(w)
 
 	// if err := controller.Flush(); err != nil {

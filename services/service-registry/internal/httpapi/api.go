@@ -39,6 +39,7 @@ type api struct {
 	heartbeat time.Duration
 	timeout   time.Duration
 	limiter   *limiter
+	watchers  chan struct{}
 }
 
 func New(o Options) http.Handler {
@@ -50,6 +51,7 @@ func New(o Options) http.Handler {
 		heartbeat: o.Heartbeat,
 		timeout:   o.RequestTimeout,
 		limiter:   newLimiter(o.RatePerSecond, float64(o.RateBurst), time.Now),
+		watchers:  make(chan struct{}, 256),
 	}
 
 	r := chi.NewRouter()
