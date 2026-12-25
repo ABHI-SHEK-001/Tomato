@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +70,8 @@ func (r *statusRecorder) Flush() {
 func (a *api) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		httpActive.Inc()
+		defer httpActive.Dec()
 		m := &requestMeta{
 			requestID:     r.Header.Get("X-Request-ID"),
 			correlationID: r.Header.Get("X-Correlation-ID"),
@@ -126,6 +129,21 @@ func (a *api) observe(next http.Handler) http.Handler {
 			if rc := chi.RouteContext(r.Context()); rc != nil {
 				route = rc.RoutePattern()
 			}
+
+			if route == "" {
+				route = "unmatched"
+			}
+
+			method := normalizeMethod(r.Method)
+			duration := time.Since(start).Seconds()
+
+			httpRequests.WithLabelValues(
+				method,
+				route,
+				strconv.Itoa(rec.status),
+			).Inc()
+
+			httpDuration.WithLabelValues(method, route).Observe(duration)
 
 			a.log.Log(ctx, level, "request",
 				"method", r.Method,

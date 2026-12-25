@@ -69,6 +69,7 @@ func New(o Options) http.Handler {
 		writeError(w, r, http.StatusMethodNotAllowed,
 			"method_not_allowed", "method not allowed")
 	})
+	r.Handle("/metrics", metricsHandler())
 	return r
 }
 
