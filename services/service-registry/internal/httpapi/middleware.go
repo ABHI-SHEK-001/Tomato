@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/ABHI-SHEK-001/Tomato/services/service-registry/internal/tlsauth"
@@ -83,9 +84,15 @@ func (a *api) observe(next http.Handler) http.Handler {
 		w.Header().Set("X-Correlation-ID", m.correlationID)
 		w.Header().Set("Cache-Control", "no-store")
 
-		ctx, cancel := context.WithTimeout(
-			context.WithValue(r.Context(), metaKey, m), a.timeout,
-		)
+		baseCtx := context.WithValue(r.Context(), metaKey, m)
+		var ctx context.Context
+		var cancel context.CancelFunc
+
+		if strings.HasSuffix(r.URL.Path, "/watch") {
+			ctx, cancel = context.WithCancel(baseCtx)
+		} else {
+			ctx, cancel = context.WithTimeout(baseCtx, a.timeout)
+		}
 		defer cancel()
 		r = r.WithContext(ctx)
 
@@ -134,7 +141,6 @@ func (a *api) observe(next http.Handler) http.Handler {
 		next.ServeHTTP(rec, r)
 	})
 }
-
 func (a *api) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, err := tlsauth.Principal(r.TLS)

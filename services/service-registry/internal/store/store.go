@@ -141,7 +141,7 @@ func (s *Store) connect(ctx context.Context) (valkey.Client, error) {
 		Dialer:           net.Dialer{Timeout: s.cfg.OpTimeout},
 		ConnWriteTimeout: s.cfg.OpTimeout,
 		DisableCache:     true,
-		DisableRetry:     true,
+		DisableRetry:     false,
 	})
 	if err != nil {
 		return nil, unavailable(err)

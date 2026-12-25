@@ -58,6 +58,7 @@ func New(o Options) http.Handler {
 	r.Put("/internal/v1/instances/{id}/heartbeat", a.heartbeatInstance)
 	r.Delete("/internal/v1/instances/{id}", a.deregister)
 	r.Get("/internal/v1/services/{name}/instances", a.list)
+	r.Get("/internal/v1/services/{name}/watch", a.watch)
 
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "not_found", "no such route")
