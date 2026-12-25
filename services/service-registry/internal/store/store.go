@@ -11,6 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"net"
 	"regexp"
 	"slices"
@@ -373,12 +376,42 @@ func (s *Store) Check(ctx context.Context) error {
 var errBadReply = fmt.Errorf("%w: unexpected script reply", ErrUnavailable)
 
 // run executes a script and returns the reply that follows its status code.
-func (s *Store) run(ctx context.Context, script *valkey.Lua, keys []string, args ...string) ([]valkey.ValkeyMessage, error) {
+func (s *Store) run(
+	ctx context.Context,
+	script *valkey.Lua,
+	keys []string,
+	args ...string,
+) (result []valkey.ValkeyMessage, retErr error) {
+	ctx, span := otel.Tracer("tomato/service-registry").Start(
+		ctx, "valkey.lua",
+	)
+	defer func() {
+		if retErr != nil {
+			span.RecordError(retErr)
+			span.SetStatus(codes.Error, "Valkey operation failed")
+		}
+		span.End()
+	}()
+
+	span.SetAttributes(
+		attribute.String("db.system", "valkey"),
+		attribute.String("db.operation", "EVAL"),
+		attribute.String("db.namespace", s.cfg.Namespace),
+	)
+
 	client, err := s.connect(ctx)
 	if err != nil {
 		return nil, err
 	}
-	keys = append([]string{s.key("epoch"), s.key("revision"), s.key("maintained"), s.key("warm"), s.key("runid")}, keys...)
+
+	keys = append([]string{
+		s.key("epoch"),
+		s.key("revision"),
+		s.key("maintained"),
+		s.key("warm"),
+		s.key("runid"),
+	}, keys...)
+
 	args = append([]string{
 		strconv.FormatInt(s.cfg.LeaseTTL.Milliseconds(), 10),
 		strconv.FormatInt(s.cfg.MaxGap.Milliseconds(), 10),
@@ -392,10 +425,12 @@ func (s *Store) run(ctx context.Context, script *valkey.Lua, keys []string, args
 	if len(reply) == 0 {
 		return nil, errBadReply
 	}
+
 	code, err := reply[0].ToString()
 	if err != nil {
 		return nil, unavailable(err)
 	}
+
 	switch code {
 	case "ok":
 		return reply[1:], nil

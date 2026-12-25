@@ -69,7 +69,6 @@ func New(o Options) http.Handler {
 		writeError(w, r, http.StatusMethodNotAllowed,
 			"method_not_allowed", "method not allowed")
 	})
-	r.Handle("/metrics", metricsHandler())
 	return r
 }
 
@@ -93,6 +92,8 @@ func Health(s *store.Store) http.Handler {
 		}
 		writeJSON(w, status, map[string]string{"status": state})
 	})
+
+	r.Handle("/metrics", metricsHandler())
 
 	return r
 }

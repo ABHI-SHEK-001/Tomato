@@ -18,7 +18,9 @@ import (
 	"github.com/ABHI-SHEK-001/Tomato/services/service-registry/internal/config"
 	"github.com/ABHI-SHEK-001/Tomato/services/service-registry/internal/httpapi"
 	"github.com/ABHI-SHEK-001/Tomato/services/service-registry/internal/store"
+	"github.com/ABHI-SHEK-001/Tomato/services/service-registry/internal/telemetry"
 	"github.com/ABHI-SHEK-001/Tomato/services/service-registry/internal/tlsauth"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 func main() {
@@ -50,6 +52,7 @@ func run(ctx context.Context) error {
 	default:
 		level.Set(slog.LevelInfo)
 	}
+
 	log := slog.New(slog.NewJSONHandler(os.Stdout,
 		&slog.HandlerOptions{Level: &level}))
 
@@ -86,19 +89,25 @@ func run(ctx context.Context) error {
 	}
 	defer state.Close()
 
-	api := server(cfg.HTTPAddress, httpapi.New(httpapi.Options{
-		Store:          state,
-		Policy:         policy,
-		Log:            log,
-		LeaseTTL:       cfg.LeaseTTL,
-		Heartbeat:      cfg.HeartbeatInterval,
-		RequestTimeout: cfg.RequestTimeout,
-		RatePerSecond:  cfg.RateLimit,
-		RateBurst:      cfg.RateBurst,
-	}), log)
+	api := server(cfg.HTTPAddress, otelhttp.NewHandler(
+		httpapi.New(httpapi.Options{
+			Store:          state,
+			Policy:         policy,
+			Log:            log,
+			LeaseTTL:       cfg.LeaseTTL,
+			Heartbeat:      cfg.HeartbeatInterval,
+			RequestTimeout: cfg.RequestTimeout,
+			RatePerSecond:  cfg.RateLimit,
+			RateBurst:      cfg.RateBurst,
+		}),
+		"registry.api",
+	), log)
 	api.TLSConfig = serverTLS
 
-	admin := server(cfg.AdminAddress, httpapi.Health(state), log)
+	admin := server(cfg.AdminAddress, otelhttp.NewHandler(
+		httpapi.Health(state),
+		"registry.admin",
+	), log)
 
 	apiListener, err := net.Listen("tcp", cfg.HTTPAddress)
 	if err != nil {
@@ -112,22 +121,35 @@ func run(ctx context.Context) error {
 	}
 	defer adminListener.Close()
 
+	tracerProvider, err := telemetry.Init(ctx, log)
+	if err != nil {
+		return fmt.Errorf("initialize tracing: %w", err)
+	}
+
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	failed := make(chan error, 3)
-	go func() { failed <- api.ServeTLS(apiListener, "", "") }()
-	go func() { failed <- admin.Serve(adminListener) }()
+
+	go func() {
+		failed <- api.ServeTLS(apiListener, "", "")
+	}()
+
+	go func() {
+		failed <- admin.Serve(adminListener)
+	}()
 
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
+
 		healthy := true
 		err := state.Run(runCtx, cfg.SweepInterval,
 			func(removed int, sweepErr error) {
 				if removed > 0 {
 					log.Info("leases expired", "count", removed)
 				}
+
 				if healthy != (sweepErr == nil) {
 					healthy = sweepErr == nil
 					if healthy {
@@ -138,6 +160,7 @@ func run(ctx context.Context) error {
 				}
 			},
 		)
+
 		if err != nil && !errors.Is(err, context.Canceled) {
 			failed <- err
 		}
@@ -166,12 +189,15 @@ func run(ctx context.Context) error {
 	shutdownErr := errors.Join(
 		api.Shutdown(shutdown),
 		admin.Shutdown(shutdown),
+		tracerProvider.Shutdown(shutdown),
 	)
+
 	<-swept
 
 	if errors.Is(cause, http.ErrServerClosed) {
 		cause = nil
 	}
+
 	return errors.Join(cause, shutdownErr)
 }
 
